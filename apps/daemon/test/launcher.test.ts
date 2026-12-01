@@ -43,7 +43,7 @@ test('reopening while the daemon is starting waits for the same process instead 
     writeFileSync(${JSON.stringify(lockPath)}, JSON.stringify({pid:process.pid,instanceId,key:instanceId}));
     process.on('exit',()=>{try{unlinkSync(${JSON.stringify(lockPath)})}catch{}});
     const server=http.createServer((req,res)=>{
-      if(req.url==='/api/shutdown'){res.writeHead(202);res.end();server.close(()=>process.exit(0));return;}
+      if(req.url==='/api/shutdown'){res.writeHead(202);res.end();server.close(()=>process.exit(0));server.closeAllConnections();return;}
       res.setHeader('content-type','application/json');res.end(JSON.stringify({instanceId}));
     });
     setTimeout(()=>server.listen(${cfg.server.port},'127.0.0.1'),1000);
