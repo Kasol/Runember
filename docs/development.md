@@ -14,6 +14,8 @@ npm run desk -- start
 
 ## 构建
 
+完整构建安装包使用 `npm run ci:build`。它依次构建运行时（含类型检查和 Web 构建）、验证运行时，再打包桌面安装程序。全量单元测试由 `npm test` 独立执行，CI 会先运行测试再构建。
+
 ```sh
 npm run release:runtime
 node scripts/smoke-runtime.mjs dist/运行时目录名
@@ -21,6 +23,10 @@ npm run package:desktop -- dist/运行时目录名 dist/installers
 ```
 
 在目标系统和 CPU 架构上构建。运行时包含 Node.js、Web、CLI、daemon、生产依赖及许可证；桌面包额外包含 Electron。输出目录必须不存在，避免静默覆盖候选包。
+
+Windows x64 的一键构建输出为 `dist/runember-<版本>-windows-x64` 及其压缩包；桌面安装程序和便携包在 `dist/installers`。`npm run release:windows` 只生成 Windows 独立运行时。再次构建前先归档或清理对应输出，不能删除正在运行的客户端目录。
+
+桌面打包回归还包括：启动时先显示「后台服务启动中」，缺少 Git 和所有 Agent CLI 仍能进入看板，后台延迟超过 60 秒不会误报失败，后台明确退出会报错并允许重试，以及启动期间关闭窗口会停止等待进程。
 
 `npm run ci:build` 串行完成以上步骤。`.github/workflows/build.yml` 在 Windows x64、Mac ARM 和 Mac Intel 上执行测试、运行时回归及客户端打包，保存安装包和 SHA-256 附件。模拟执行器回归包含正常执行、原会话续跑、日志目录重启切换和离线故障诊断。打包前还会在独立用户目录启动真实 Electron，检查首次引导、诊断中心、离线诊断菜单，以及终止测试 UI 后 daemon 仍然可访问。
 

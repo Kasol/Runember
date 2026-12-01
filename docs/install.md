@@ -1,6 +1,6 @@
 # 安装 Runember
 
-当前 Windows / Mac 团队内测版为 `v2.2.0-beta.5`：[下载发布包](https://github.com/Kasol/Runember/releases/tag/v2.2.0-beta.5)。Mac 提供 Apple Silicon / Intel 构建，实机安装与 Agent 运行验收仍待完成。
+当前 Windows / Mac 团队内测版为 `v2.2.0-beta.6`：[下载发布包](https://github.com/Kasol/Runember/releases/tag/v2.2.0-beta.6)。Mac 提供 Apple Silicon / Intel 构建，实机安装与 Agent 运行验收仍待完成。
 
 ## 选择安装方式
 
@@ -20,6 +20,8 @@
 3. 首次启动使用随附运行时；已有用户会继续使用此前保存的运行时位置。
 
 无需先安装 Node.js。安装程序默认按当前用户安装，不要求把后台服务注册成系统服务。
+
+启动时先显示「后台服务启动中」，后台就绪后自动进入看板。等待较久不会被当作启动失败；只有进程退出、端口冲突等明确异常才报错，并提供重试、诊断和日志入口。缺少 Git 或某个 Agent CLI 不影响打开客户端，使用对应功能前再安装即可。
 
 程序安装目录与用户数据目录是两回事：Electron 客户端配置在 `%APPDATA%\agentdesk`（保留内部兼容名），任务数据默认在 `%USERPROFILE%\.agentdesk`，日志默认跟随任务数据。把程序安装到 D 盘不会自动移动这些用户数据；日志目录可在环境设置中调整。
 
