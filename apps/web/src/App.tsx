@@ -525,7 +525,7 @@ function TaskPanel(props: { taskId: number; onClose: () => void; onAct: (id: num
       </div>}
       {data?.repeatedFailure && <div className="advice" role="note">💡 连续 {data.repeatedFailure.count} 轮出现同类故障。{data.repeatedFailure.hint}仍可主动续跑。</div>}
       {data?.reportDeliveries?.filter(job => job.state !== 'complete').map((job, index) => <div className="advice" role="status" key={`report-${job.runId}-${index}`}>
-        📄 Run #{job.runId} · {job.state === 'pending' ? '详情报告和通知正在准备' : job.state === 'expired' ? '详情报告自动重试已到期' : '结果已通知，详情报告等待恢复后补发'}
+        📄 Run #{job.runId} · {job.state === 'expired' ? '详情报告自动重试已到期' : job.notifiedAt !== undefined ? '详情入口已通知，完整报告正在生成或等待重试' : job.state === 'pending' ? '详情入口和通知正在准备' : '结果已通知，详情报告等待恢复后补发'}
         {job.lastError && <p>{job.lastError}</p>}
         <button disabled={retryingReport} onClick={async () => {
           setRetryingReport(true); setReportMessage('');

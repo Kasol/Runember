@@ -69,6 +69,10 @@ test('a report retains the full Run log and reuses its document across retries a
     return { success: true, markdown: valid ? report : 'incomplete' };
   };
   t.mock.method(publisher as unknown as { call: typeof invoke }, 'call', invoke);
+  assert.equal(await publisher.reserve(event, 'en'), url);
+  assert.match(report, /Report is being generated/);
+  assert.doesNotMatch(report, /中文|first line/);
+  assert.equal(calls.filter(x => x === 'read').length, 0);
   const first = publisher.publish(event);
   assert.equal(publisher.publish(event), first);
   await assert.rejects(first, /完整性检查/);
@@ -77,7 +81,7 @@ test('a report retains the full Run log and reuses its document across retries a
   valid = true;
   assert.equal(await publisher.publish(event), url);
   assert.equal(calls.filter(x => x === 'create').length, 1);
-  assert.equal(calls.filter(x => x === 'update').length, 2); // One Markdown write and one native log repair.
+  assert.equal(calls.filter(x => x === 'update').length, 3); // Placeholder, full Markdown and native log repair.
   const restarted = new DingTalkReports(config, store, dir);
   assert.equal(await restarted.publish(event), url);
 });
@@ -166,7 +170,7 @@ test('transient document reads are retried before the one final notification is 
   });
   const notifier=new DingTalkAppNotifier('id','secret','',['succeeded'],{conversationId:'fixture'},report.publish);
   await notifier.notify(event);
-  assert.equal(reads,2);assert.equal(creates,1);assert.equal(writes,1);assert.equal(messages.length,1);
+  assert.equal(reads,2);assert.equal(creates,1);assert.equal(writes,2);assert.equal(messages.length,1);
   assert.match(messages[0]!,/查看详情/);assert.doesNotMatch(messages[0]!,/暂不可用/);
 });
 

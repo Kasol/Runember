@@ -8,10 +8,13 @@ import type { DingTalkReportConfig } from './config.js';
 import { runDetailsMarkdown } from './dingtalk-markdown.js';
 import type { Store } from './store.js';
 
-export type ReportLink = (event: NotifyEvent, language?: UiLanguage, options?: { deadlineAt?: number }) => Promise<string | undefined>;
+export type ReportLink = ((event: NotifyEvent, language?: UiLanguage, options?: { deadlineAt?: number }) => Promise<string | undefined>) & {
+  reserve?: ReportLink;
+  failed?: (event: NotifyEvent, language: UiLanguage) => Promise<void>;
+};
 
 interface DocumentReceipt {
-  state: 'creating' | 'writing' | 'verifying' | 'ready';
+  state: 'creating' | 'placeholder' | 'reserved' | 'writing' | 'verifying' | 'ready';
   nodeId?: string;
   url?: string;
   contentHash?: string;
@@ -83,6 +86,8 @@ function docUrl(value: unknown): string | undefined {
 export class DingTalkReports {
   private pending = new Map<number, Promise<string | undefined>>();
   private tail: Promise<unknown> = Promise.resolve();
+  private entryTail: Promise<unknown> = Promise.resolve();
+  private entries = new Map<number, Promise<string | undefined>>();
   private directory: string;
 
   constructor(
@@ -94,14 +99,44 @@ export class DingTalkReports {
     const key = createHash('sha256')
       .update(JSON.stringify([resolve(cfg.configDir), cfg.profile ?? '', cfg.folder ?? ''])).digest('hex').slice(0, 16);
     this.directory = resolve(logDir, 'reports', `dingtalk-${key}`);
+    this.publish.reserve = this.reserve;
+    this.publish.failed = async (event, language) => {
+      const directory = join(this.directory, `run-${event.runId}`);
+      const receiptPath = join(directory, 'document.json');
+      if (!existsSync(receiptPath)) return;
+      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as DocumentReceipt;
+      if (!receipt.nodeId || receipt.state === 'ready' || receipt.state === 'creating') return;
+      // A failed-status page invalidates the previous content verification checkpoint.
+      const next = { ...receipt, state: 'reserved', contentHash: undefined };
+      writeFileSync(receiptPath + '.tmp', JSON.stringify(next), { mode: 0o600 });
+      renameSync(receiptPath + '.tmp', receiptPath);
+      const file = join(directory, 'status.md');
+      writeFileSync(file, language === 'en'
+        ? `# Task #${event.task.id} · Run #${event.runId}\n\nReport generation failed. Automatic retries are limited; if this page stays unchanged, retry the report in Runember.\n\nUpdated: ${new Date().toISOString()}\n`
+        : `# 任务 #${event.task.id} · Run #${event.runId}\n\n报告生成失败。系统会有限重试；若页面持续未更新，请在 Runember 中重试报告。\n\n更新时间：${new Date().toISOString()}\n`, { mode: 0o600 });
+      await this.call(['doc', 'update', '--node', receipt.nodeId, '--content-file', file, '--mode', 'overwrite', '--yes'], Date.now() + 10_000);
+    };
   }
+
+  reserve: ReportLink = (event, language = 'zh-CN', options) => {
+    if (event.kind === 'run.started' || event.kind.startsWith('run.connection_')) return Promise.resolve(undefined);
+    const existing = this.entries.get(event.runId);
+    if (existing) return existing;
+    const job = this.entryTail.catch(() => {}).then(() => this.create(event, language, options?.deadlineAt ?? Date.now() + 60_000, true));
+    this.entryTail = job; this.entries.set(event.runId, job);
+    void job.finally(() => this.entries.delete(event.runId)).catch(() => {});
+    return job;
+  };
 
   publish: ReportLink = (event, language = 'zh-CN', options) => {
     if (event.kind === 'run.started' || event.kind.startsWith('run.connection_')) return Promise.resolve(undefined);
     const existing = this.pending.get(event.runId);
     if (existing) return existing;
     const deadlineAt = options?.deadlineAt ?? Date.now() + 180_000;
-    const job = this.tail.catch(() => {}).then(() => this.create(event, language, deadlineAt));
+    const job = this.tail.catch(() => {}).then(async () => {
+      await this.reserve(event, language, { deadlineAt });
+      return this.create(event, language, deadlineAt);
+    });
     this.tail = job;
     this.pending.set(event.runId, job);
     void job.finally(() => this.pending.delete(event.runId)).catch(() => {});
@@ -182,7 +217,7 @@ export class DingTalkReports {
     return { markdown: sections.filter(Boolean).join('\n\n') + '\n', checks, logChunks };
   }
 
-  private async create(event: NotifyEvent, language: UiLanguage, deadlineAt: number): Promise<string> {
+  private async create(event: NotifyEvent, language: UiLanguage, deadlineAt: number, reserveOnly = false): Promise<string> {
     const directory = join(this.directory, `run-${event.runId}`);
     const receiptPath = join(directory, 'document.json');
     mkdirSync(directory, { recursive: true });
@@ -201,9 +236,6 @@ export class DingTalkReports {
     if (!run || run.task_id !== event.task.id || ['starting', 'running', 'queued'].includes(run.status)) {
       throw new Error('这轮运行尚未结束，无法发布最终报告。');
     }
-    const { markdown, checks, logChunks } = this.render(event, run, language);
-    const reportFile = join(directory, 'report.md');
-    writeFileSync(reportFile, markdown, { mode: 0o600 });
     const save = (value: DocumentReceipt) => {
       writeFileSync(receiptPath + '.tmp', JSON.stringify(value), { mode: 0o600 });
       renameSync(receiptPath + '.tmp', receiptPath);
@@ -218,11 +250,23 @@ export class DingTalkReports {
       const nodeId = created.nodeId ?? created.serverResponse?.nodeId;
       const url = docUrl(created.docUrl ?? created.serverResponse?.docUrl);
       if (!nodeId || !url) throw new Error('钉钉创建报告后未返回有效的节点和链接。');
-      save({ state: 'writing', nodeId, url });
+      save({ state: 'placeholder', nodeId, url });
     }
     const nodeId = receipt!.nodeId!;
     const url = receipt!.url!;
     if (!docUrl(url)) throw new Error('已保存的报告链接无效。');
+    if (receipt?.state === 'placeholder') {
+      const placeholder = join(directory, 'placeholder.md');
+      writeFileSync(placeholder, language === 'en'
+        ? `# Task #${event.task.id} · Run #${run.id}\n\nReport is being generated. Please refresh later.\n`
+        : `# 任务 #${event.task.id} · Run #${run.id}\n\n报告正在生成，请稍后刷新。\n`, { mode: 0o600 });
+      await this.retry(() => this.call(['doc', 'update', '--node', nodeId, '--content-file', placeholder, '--mode', 'overwrite', '--yes'], deadlineAt), deadlineAt);
+      save({ state: 'reserved', nodeId, url });
+    }
+    if (reserveOnly) return url;
+    const { markdown, checks, logChunks } = this.render(event, run, language);
+    const reportFile = join(directory, 'report.md');
+    writeFileSync(reportFile, markdown, { mode: 0o600 });
     const contentHash = createHash('sha256').update(markdown).digest('hex');
     // Overwrite is limited to the report node created and persisted above.
     if (receipt?.state !== 'verifying' || receipt.contentHash !== contentHash) {

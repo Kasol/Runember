@@ -5,6 +5,28 @@ import { resolve } from 'node:path';
 import type { NotifyEvent } from '@agentdesk/core';
 import { Store } from '../src/store.js';
 import { ReportDelivery } from '../src/report-delivery.js';
+import type { ReportLink } from '../src/dingtalk-reports.js';
+
+test('entry is notified before content completes; restart retries content without repeating notification', async t => {
+  const dir=mkdtempSync(resolve('data','test-report-entry-'));let store=new Store(dir);
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
+  let now=100, fills=0, entries=0, sends=0, failedPages=0;
+  const publish:ReportLink=async()=>{fills++;throw Error('content unavailable')};
+  publish.reserve=async()=>{entries++;return url};
+  publish.failed=async()=>{failedPages++};
+  const options={identity:'entry-first',now:()=>now,retryMs:1,publish,
+    result:async(_event:NotifyEvent,_language:unknown,link?:string)=>{assert.equal(link,url);assert.equal(fills,0);sends++},
+    link:async()=>{throw Error('No supplementary notification expected')}};
+  const first=new ReportDelivery({...options,storage:store});
+  await first.deliver(event,'en');assert.equal(sends,1);assert.equal(entries,1);assert.equal(failedPages,1);
+  assert.equal(store.reportDeliveries(1)[0]?.notifiedAt,100);assert.notEqual(store.reportDeliveries(1)[0]?.state,'complete');
+  store.close();store=new Store(dir);now=102;
+  const complete:ReportLink=async()=>{fills++;return url};complete.reserve=publish.reserve;
+  const restored=new ReportDelivery({...options,storage:store,publish:complete});
+  await restored.sweep();await restored.drain();
+  assert.equal(sends,1);assert.equal(entries,1);assert.equal(fills,2);
+  assert.equal(store.reportDeliveries(1)[0]?.state,'complete');
+});
 import { reportReadyMarkdown } from '../src/dingtalk-markdown.js';
 import Docker from 'dockerode';
 import { loadConfig } from '../src/config.js';

@@ -13,6 +13,7 @@ interface Job {
   event?: NotifyEvent; language: UiLanguage; createdAt: number; nextAt: number; attempts: number;
   url?: string; lastError?: string;
   fallbackAt?: number;
+  notifiedAt?: number;
 }
 
 export interface ReportDeliveryOptions {
@@ -59,7 +60,7 @@ export class ReportDelivery {
     for (const row of rows) {
       const job: Job = JSON.parse(row.payload);
       if (job.runId !== runId || !job.event || job.state === 'complete' || this.active.has(job.id) || this.options.accept && !this.options.accept(job.event)) continue;
-      if (job.state === 'expired') { job.state = 'fallback'; job.fallbackAt = this.now(); }
+      if (job.state === 'expired') { job.state = job.notifiedAt !== undefined ? 'pending' : 'fallback'; job.fallbackAt = this.now(); if (job.notifiedAt !== undefined) job.notifiedAt = this.now(); }
       job.nextAt = this.now(); this.save(job); scheduled++;
       void this.run(job, false).catch(error => console.warn(`[dingtalk-delivery] run=${runId} ${(error as Error).message}`));
     }
@@ -94,7 +95,7 @@ export class ReportDelivery {
   }
   private async process(job: Job, initial: boolean): Promise<void> {
     if (!job.event) return;
-    if (job.state === 'fallback' && this.now() - (job.fallbackAt ?? job.createdAt) >= (this.options.lifetimeMs ?? 24 * 60 * 60_000)) {
+    if ((job.state === 'fallback' || job.notifiedAt !== undefined) && this.now() - (job.notifiedAt ?? job.fallbackAt ?? job.createdAt) >= (this.options.lifetimeMs ?? 24 * 60 * 60_000)) {
       job.state = 'expired'; this.save(job); return;
     }
     job.attempts++; this.save(job);
@@ -105,7 +106,7 @@ export class ReportDelivery {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           job.url = await Promise.race([
-            this.options.publish(job.event, job.language, { deadlineAt }),
+            (this.options.publish.reserve ?? this.options.publish)(job.event, job.language, { deadlineAt }),
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('报告等待已达上限，将在后台重试。')), Math.max(1, deadlineAt - this.now())); }),
           ]);
           if (!job.url) throw new Error('文档服务未返回报告链接。');
@@ -119,8 +120,23 @@ export class ReportDelivery {
     }
     try {
       if (job.url) {
+        if (job.notifiedAt === undefined) {
         if (job.state === 'fallback') await this.options.link(job.event, job.language, job.url);
         else await this.options.result(job.event, job.language, job.url);
+        job.notifiedAt = this.now(); this.save(job);
+        }
+        if (this.options.publish.reserve) {
+          try {
+            const completedUrl = await this.options.publish(job.event, job.language, { deadlineAt: this.now() + (this.options.waitMs ?? 180_000) });
+            if (completedUrl !== job.url) throw new Error('完整报告未确认写入已通知的详情入口。');
+          }
+          catch (error) {
+            job.lastError = (error as Error).message.slice(0, 500);
+            job.nextAt = this.now() + (this.options.retryMs ?? 60_000); this.save(job);
+            try { await this.options.publish.failed?.(job.event, job.language); } catch { /* Keep the durable retry even if the status page cannot be updated. */ }
+            return;
+          }
+        }
         job.state = 'complete'; job.event = undefined; job.lastError = undefined; this.save(job);
       } else if (job.state === 'pending') {
         await this.options.result(job.event, job.language, undefined, true);

@@ -106,9 +106,9 @@ export class Store {
   listDeliveries(prefix: string): Array<{ id: string; payload: string }> {
     return this.db.prepare('SELECT id,payload FROM notification_deliveries WHERE id LIKE ? ORDER BY id').all(prefix + '%') as Array<{ id: string; payload: string }>;
   }
-  reportDeliveries(runId: number): Array<{ runId: number; state: string; nextAt?: number; lastError?: string }> {
+  reportDeliveries(runId: number): Array<{ runId: number; state: string; nextAt?: number; lastError?: string; notifiedAt?: number }> {
     const rows = this.db.prepare("SELECT payload FROM notification_deliveries WHERE json_extract(payload, '$.runId')=?").all(runId) as Array<{ payload: string }>;
-    return rows.map(row => { const job = JSON.parse(row.payload); return { runId: job.runId, state: job.state, nextAt: job.nextAt, lastError: job.lastError }; });
+    return rows.map(row => { const job = JSON.parse(row.payload); return { runId: job.runId, state: job.state, nextAt: job.nextAt, lastError: job.lastError, notifiedAt: job.notifiedAt }; });
   }
   getSetting(key: string): string | undefined {
     return (this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as { value: string } | undefined)?.value;

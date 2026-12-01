@@ -58,7 +58,7 @@ npm run typecheck                                # tsc --noEmit（提交前必�
 - 钉钉 Stream 的心跳计时器只作用于本次 WebSocket，连接关闭时清除。心跳丢失后重连，连接失败会退避重试。旧 SDK 在重连期间残留心跳可导致 daemon 退出。
 - 机器人 CALLBACK 每次投递都通过收到该投递的 WebSocket 按 `headers.messageId` 确认，包括重复投递。当前只订阅机器人 CALLBACK。
 - 群指令必须同时通过发送者和会话授权。主动通知用显式配置的群，排查日志只输出必要的连接状态和投递标识。
-- 配置 `notify.dingtalkReport.executable/configDir` 后，结束通知先创建并回读钉钉报告，再附「查看详情」按钮。报告链接按 Run 保存，发送重试复用同一文档。文档失败时仍发送原通知，错误写入 daemon 日志。
+- 配置 `notify.dingtalkReport.executable/configDir` 后，结束通知先创建并保存带占位文字的详情入口，再附「查看详情」按钮；完整报告后台写入同一文档并回读校验。通知回执与报告进度分别持久化，重启后只恢复未完成阶段。创建入口失败时仍发送兜底通知并保留补发记录，结果不明的创建不能盲目重建。
 - 去重优先用机器人消息体的 `msgId`，缺失时用回调头的 `messageId`。**禁止内容级去重**，用户可以重新发送相同指令。
 - `~/.codex/config.toml` 的 MCP 配置（如 GUI 的 node_repl）在 CLI 会话里可能依赖 GUI 会话变量而不可用；第三方标准 MCP（url/command 型）原生可用
 
