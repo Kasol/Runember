@@ -45,7 +45,10 @@ await build({ targets: (windows ? Platform.WINDOWS : Platform.MAC).createTarget(
       for (const args of [
         ['scripts/smoke-runtime.mjs', installedRuntime],
         ['scripts/smoke-desktop.mjs', installedRuntime, join(resources, 'app.asar')],
+        ...(windows ? [['scripts/smoke-desktop.mjs', installedRuntime, join(resources, 'app.asar'), '--no-host-tools', '--slow-startup']] : []),
         ['scripts/smoke-desktop.mjs', installedRuntime, join(resources, 'app.asar'), '--startup-failure'],
+        ['scripts/smoke-desktop.mjs', installedRuntime, join(resources, 'app.asar'), '--daemon-exit'],
+        ['scripts/smoke-desktop.mjs', installedRuntime, join(resources, 'app.asar'), '--close-startup'],
       ]) execFileSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
     },
     extraMetadata: { name: 'agentdesk', version: manifest.version },

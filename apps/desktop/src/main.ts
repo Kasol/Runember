@@ -11,9 +11,13 @@ import { localAddress } from '../../cli/src/launcher.js';
 import { installApplicationMenu } from './menu.js';
 import { hasRuntime, runtimeNode, runtimePath } from '../../cli/src/runtime-files.js';
 import { diagnoseEnvironment, diagnosticExport } from '../../daemon/src/diagnostics.js';
+import { startupPage } from './startup.js';
 
 const runFile = promisify(execFile);
 let quitting = false;
+let mainWindow: BrowserWindow | undefined;
+let dashboardLoaded = false;
+const serviceCommands = new AbortController();
 
 function supportsRuntime(directory: string): boolean {
   return hasRuntime(directory);
@@ -54,7 +58,7 @@ async function runtimeDirectory(settings: string): Promise<string | undefined> {
 async function manageDaemon(runtime: string, command: 'start' | 'stop'): Promise<void> {
   try {
     await runFile(join(runtime, runtimeNode()), [join(runtime, 'desk.mjs'), command, ...(command === 'start' ? ['--no-browser'] : [])], {
-      windowsHide: true, timeout: 25_000,
+      windowsHide: true, timeout: command === 'start' ? 0 : 25_000, signal: serviceCommands.signal,
     });
   } catch (error) {
     const failure = error as Error & { stderr?: string };
@@ -79,7 +83,7 @@ async function revealLogFile(path: unknown): Promise<void> {
   shell.showItemInFolder(path);
 }
 
-async function openDashboard(origin: string, token: string): Promise<BrowserWindow> {
+async function openStartupWindow(origin: string, token: string): Promise<BrowserWindow> {
   const dashboardSession = session.fromPartition('agentdesk');
   await dashboardSession.setProxy({ mode: 'direct' });
   const window = new BrowserWindow({
@@ -92,8 +96,10 @@ async function openDashboard(origin: string, token: string): Promise<BrowserWind
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
     },
   });
+  mainWindow = window;
   window.on('close', event => {
     if (quitting) return;
+    if (!dashboardLoaded) { app.quit(); return; }
     event.preventDefault();
     window.hide();
   });
@@ -119,8 +125,8 @@ async function openDashboard(origin: string, token: string): Promise<BrowserWind
     }
     return { action: 'deny' };
   });
-  window.once('ready-to-show', () => window.show());
-  await window.loadURL(origin);
+  await window.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(startupPage));
+  if (!quitting) window.show();
   return window;
 }
 
@@ -138,6 +144,15 @@ async function startDesktop(): Promise<{ dashboard: BrowserWindow; tray: Tray; d
   const cfg = loadConfig({ port: process.env.AGENTDESK_PORT ? Number(process.env.AGENTDESK_PORT) : undefined });
   const origin = localAddress(cfg);
   const token = process.env.AGENTDESK_TOKEN ?? cfg.server.token;
+  const dashboard = await openStartupWindow(origin, token);
+  const startupStatus = async (failed: boolean) => {
+    if (quitting || dashboard.isDestroyed()) return;
+    await dashboard.webContents.executeJavaScript(`
+      document.querySelector('[data-startup-title]').textContent = ${JSON.stringify(failed ? '后台服务启动失败' : '后台服务启动中')};
+      document.querySelector('[data-startup-detail]').textContent = ${JSON.stringify(failed ? '请查看错误信息，处理后可重试启动。' : '准备就绪后将自动打开看板。')};
+      document.querySelector('.indicator').style.animationPlayState = '${failed ? 'paused' : 'running'}';
+    `);
+  };
   const api = async <T>(path: string): Promise<T> => {
     const res = await fetch(origin + path, {
       headers: token ? { 'x-agentdesk-token': token } : undefined,
@@ -169,30 +184,40 @@ async function startDesktop(): Promise<{ dashboard: BrowserWindow; tray: Tray; d
       if (selected.filePath && !selected.canceled) await writeFile(selected.filePath, diagnosticExport(report), { flag: 'wx', mode: 0o600 });
     }
   };
+  installApplicationMenu(dashboard, runtime, () => { void localDiagnostics().catch(error => {
+    if (!quitting) dialog.showErrorBox('Runember 诊断失败', String(error));
+  }); });
   for (;;) {
+    if (quitting) return;
+    await startupStatus(false);
     try { await manageDaemon(runtime, 'start'); startupFailure = undefined; break; }
     catch (error) {
+      if (quitting) return;
       startupFailure = redactDiagnosticText(error instanceof Error ? error.message : String(error));
+      await startupStatus(true);
       const missingPackage = /Cannot find package ['"]([^'"]+)['"]/.exec(startupFailure)?.[1];
       const reason = missingPackage
         ? `安装包缺少运行依赖（${missingPackage}），请安装修复后的完整客户端。`
-        : '请查看诊断报告和日志，处理问题后重试。';
+        : `${startupFailure}\n\n请查看诊断报告和日志，处理问题后重试。`;
       for (;;) {
         const choice = await dialog.showMessageBox({ type: 'error', title: 'Runember 启动失败',
           message: '后台服务未能启动', detail: `${reason}\n\n日志目录：${cfg.logDir}`,
-          buttons: ['重试启动', '查看诊断报告', '退出客户端'], defaultId: 0, cancelId: 2 });
+          buttons: ['重试启动', '查看诊断报告', '退出客户端', '打开日志目录'], defaultId: 0, cancelId: 2 });
+        if (quitting) return;
         if (choice.response === 2) return;
         if (choice.response === 0) break;
+        if (choice.response === 3) { await shell.openPath(cfg.logDir); continue; }
         try { await localDiagnostics(); }
         catch (diagnosticError) { dialog.showErrorBox('Runember 诊断失败', diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError)); }
       }
     }
   }
+  if (quitting) return;
   await mkdir(userData, { recursive: true });
   await writeFile(settings + '.tmp', JSON.stringify({ runtime }, null, 2) + '\n');
   await rename(settings + '.tmp', settings);
-  const dashboard = await openDashboard(origin, token);
-  installApplicationMenu(dashboard, runtime, () => { void localDiagnostics().catch(error => dialog.showErrorBox('Runember 诊断失败', String(error))); });
+  await dashboard.loadURL(origin);
+  dashboardLoaded = true;
   ipcMain.handle('agentdesk:open-run-log-location', async (event, runId: unknown) => {
     if (event.sender !== dashboard.webContents || !event.senderFrame?.url || event.senderFrame.parent ||
         new URL(event.senderFrame.url).origin !== origin ||
@@ -264,7 +289,7 @@ async function startDesktop(): Promise<{ dashboard: BrowserWindow; tray: Tray; d
       await manageDaemon(runtime, command);
       if (command === 'stop') stopping = existsSync(join(cfg.dataDir, 'daemon.lock'));
       if (command === 'start' && !quitting) dashboard.reload();
-    } catch (error) { reportError(error); }
+    } catch (error) { if (!quitting) reportError(error); }
     finally { managing = false; await refresh(); }
   };
   renderTray();
@@ -284,15 +309,17 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let desktop: Awaited<ReturnType<typeof startDesktop>>;
-  app.on('second-instance', () => showDashboard(desktop?.dashboard));
+  app.on('second-instance', () => showDashboard(mainWindow));
   app.on('before-quit', () => {
     quitting = true;
+    serviceCommands.abort();
     desktop?.dispose();
   });
   void app.whenReady().then(async () => {
     desktop = await startDesktop();
     if (!desktop) app.quit();
   }).catch(error => {
+    if (quitting) return;
     dialog.showErrorBox('Runember 启动失败', error instanceof Error ? error.message : String(error));
     app.quit();
   });

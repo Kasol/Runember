@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,9 +6,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../../daemon/src/config.js';
 
 interface DaemonLock {
+  pid?: number;
   instanceId?: string;
   key?: string;
   port?: number;
+}
+
+function isAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
 export function localAddress(cfg: AppConfig): string {
@@ -53,25 +59,38 @@ export async function startDaemon(cfg: AppConfig, browser: boolean): Promise<voi
     }
     mkdirSync(cfg.logDir, { recursive: true });
     const path = join(cfg.logDir, 'daemon.log');
-    const log = openSync(path, 'a', 0o600);
-    let child;
-    try {
-      child = spawn(process.execPath, [
-        ...(installed ? [] : ['--import', 'tsx']), entry,
-        '--data-dir', dir, '--log-dir', cfg.logDir, '--port', String(cfg.server.port), '--web-dir', web,
-      ], { cwd: installed ?? process.cwd(), detached: true, stdio: ['ignore', log, log], windowsHide: true });
-    } finally { closeSync(log); }
+    // Reopening the client while a detached daemon is still starting must join
+    // that startup, rather than spawning a second daemon against its lock.
+    const prior = lock(dir);
+    const pendingPid = prior?.pid && Number.isSafeInteger(prior.pid) && prior.pid > 0 && isAlive(prior.pid) ? prior.pid : undefined;
+    if (pendingPid && prior?.port !== undefined && prior.port !== cfg.server.port) {
+      throw new Error(`数据目录中的后台服务使用端口 ${prior.port}，与配置端口 ${cfg.server.port} 不一致。请先停止原后台服务或核对端口配置。`);
+    }
+    let child: ChildProcess | undefined;
     let launchError: Error | undefined;
-    child.once('error', error => { launchError = error; });
-    child.unref();
-    let ready = false;
-    for (let i = 0; i < 35; i++) {
+    if (!pendingPid) {
+      const log = openSync(path, 'a', 0o600);
+      try {
+        child = spawn(process.execPath, [
+          ...(installed ? [] : ['--import', 'tsx']), entry,
+          '--data-dir', dir, '--log-dir', cfg.logDir, '--port', String(cfg.server.port), '--web-dir', web,
+        ], { cwd: installed ?? process.cwd(), detached: true, stdio: ['ignore', log, log], windowsHide: true });
+      } finally { closeSync(log); }
+      child.once('error', error => { launchError = error; });
+      child.unref();
+    }
+    // A slow response is not a startup failure. Keep waiting while the process
+    // lives; only a concrete launch/exit error should reject startup.
+    for (;;) {
+      if (launchError) throw new Error(`无法创建后台进程：${launchError.message}，请查看 ${path}`);
+      if (child && (child.exitCode !== null || child.signalCode !== null)) {
+        throw new Error(`后台进程已退出（${child.signalCode ? `信号 ${child.signalCode}` : `退出码 ${child.exitCode}`}），请查看 ${path}`);
+      }
+      if (pendingPid && !isAlive(pendingPid)) throw new Error(`后台进程已退出（PID ${pendingPid}），请查看 ${path}`);
       const state = await health(url);
-      if (state?.instanceId && state.instanceId === lock(dir)?.instanceId) { ready = true; break; }
-      if (child.exitCode !== null || launchError) break;
+      if (state?.instanceId && state.instanceId === lock(dir)?.instanceId) break;
       await delay(250);
     }
-    if (!ready) throw new Error(`启动失败，请查看 ${path}`);
     console.log(`日志目录 ${cfg.logDir}`);
   }
   console.log(`Runember 运行于 ${url}`);
